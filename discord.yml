@@ -1,0 +1,579 @@
+# Gang Tycoon : installe le serveur Discord en une fois.
+# A placer dans le dossier .github/workflows/ de ton depot GitHub.
+# Secret a creer avant : DISCORD_TOKEN (le token du bot). Ne l'ecris JAMAIS dans ce fichier.
+name: Installer le Discord
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "installer = le faire vraiment, apercu = voir sans rien changer"
+        type: choice
+        options: [installer, apercu]
+        default: installer
+      serveur_id:
+        description: "Laisse vide (utile seulement si le bot est sur plusieurs serveurs)"
+        required: false
+      lien_play:
+        description: "Lien Google Play (facultatif)"
+        required: false
+      lien_tiktok:
+        description: "Lien TikTok (facultatif)"
+        required: false
+      lien_youtube:
+        description: "Lien YouTube (facultatif)"
+        required: false
+      lien_instagram:
+        description: "Lien Instagram (facultatif)"
+        required: false
+permissions:
+  contents: read
+jobs:
+  discord:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer le serveur
+        shell: python
+        env:
+          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+          MODE: ${{ inputs.mode }}
+          SERVEUR_ID: ${{ inputs.serveur_id }}
+          LIEN_PLAY: ${{ inputs.lien_play }}
+          LIEN_TIKTOK: ${{ inputs.lien_tiktok }}
+          LIEN_YOUTUBE: ${{ inputs.lien_youtube }}
+          LIEN_INSTAGRAM: ${{ inputs.lien_instagram }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          # Gang Tycoon - installateur du serveur Discord (aucune bibliothèque à installer).
+          # Il AJOUTE des salons, des rôles et des textes. Il ne supprime jamais rien.
+          import base64, glob, json, os, sys, time, urllib.error, urllib.request, uuid
+          from datetime import datetime, timedelta, timezone
+
+          API = os.environ.get("DISCORD_API", "https://discord.com/api/v10")
+          TOKEN = os.environ.get("DISCORD_TOKEN", "").strip()
+          APERCU = os.environ.get("MODE", "installer") == "apercu"
+          SERVEUR = os.environ.get("SERVEUR_ID", "").strip()
+          LIENS = [("Google Play", os.environ.get("LIEN_PLAY", "").strip()),
+                   ("TikTok", os.environ.get("LIEN_TIKTOK", "").strip()),
+                   ("YouTube", os.environ.get("LIEN_YOUTUBE", "").strip()),
+                   ("Instagram", os.environ.get("LIEN_INSTAGRAM", "").strip())]
+          VIOLET, OR, VERT, ROUGE = 0xA46BFF, 0xF5C542, 0x2FBF4A, 0xE5484D
+
+          bilan, soucis = [], []
+
+
+          def dire(t):
+              print(t, flush=True)
+              bilan.append(t)
+
+
+          def souci(t):
+              print("!! " + t, flush=True)
+              soucis.append(t)
+
+
+          def resume():
+              f = os.environ.get("GITHUB_STEP_SUMMARY")
+              if not f:
+                  return
+              with open(f, "a", encoding="utf-8") as h:
+                  h.write("# Discord Gang Tycoon\n\n" + "\n".join("- " + b for b in bilan) + "\n")
+                  if soucis:
+                      h.write("\n## À finir à la main\n\n" + "\n".join("- " + s for s in soucis) + "\n")
+
+
+          def stop(t):
+              souci(t)
+              resume()
+              sys.exit(1)
+
+
+          class Erreur(Exception):
+              def __init__(self, code, texte):
+                  super().__init__("%s %s" % (code, texte))
+                  self.code, self.texte = code, texte
+
+
+          def appel(methode, chemin, corps=None, fichier=None):
+              """Un appel a l'API officielle de Discord, avec attente si Discord dit d'aller moins vite."""
+              if APERCU and methode != "GET":
+                  return {"id": "0"}
+              entetes = {"Authorization": "Bot " + TOKEN,
+                         "User-Agent": "DiscordBot (https://github.com, 1.0)",
+                         "X-Audit-Log-Reason": "Installation Gang Tycoon"}
+              data = None
+              if fichier:
+                  lim = uuid.uuid4().hex
+                  entetes["Content-Type"] = "multipart/form-data; boundary=" + lim
+                  data = ("--%s\r\nContent-Disposition: form-data; name=\"payload_json\"\r\n"
+                          "Content-Type: application/json\r\n\r\n%s\r\n--%s\r\nContent-Disposition: form-data; "
+                          "name=\"files[0]\"; filename=\"%s\"\r\nContent-Type: image/png\r\n\r\n"
+                          % (lim, json.dumps(corps), lim, fichier[0])).encode() + fichier[1] + ("\r\n--%s--\r\n" % lim).encode()
+              elif corps is not None:
+                  entetes["Content-Type"] = "application/json"
+                  data = json.dumps(corps).encode()
+              for essai in range(8):
+                  try:
+                      r = urllib.request.Request(API + chemin, data=data, headers=entetes, method=methode)
+                      with urllib.request.urlopen(r, timeout=30) as rep:
+                          brut = rep.read()
+                      if methode != "GET":
+                          time.sleep(float(os.environ.get("PAUSE", "0.6")))
+                      return json.loads(brut) if brut else {}
+                  except urllib.error.HTTPError as e:
+                      txt = e.read().decode("utf-8", "replace")
+                      if e.code == 429:
+                          try:
+                              att = float(json.loads(txt).get("retry_after", 5))
+                          except Exception:
+                              att = 10
+                          time.sleep(min(att, 120) + 0.5)
+                          continue
+                      if e.code >= 500:
+                          time.sleep(2 + 2 * essai)
+                          continue
+                      raise Erreur(e.code, txt[:600])
+                  except urllib.error.URLError as e:
+                      if essai == 7:
+                          raise Erreur(0, str(e))
+                      time.sleep(2 + 2 * essai)
+              raise Erreur(429, "Discord demande d'attendre trop longtemps, relance dans quelques minutes")
+
+
+          def cle(nom):
+              return nom.replace("\ufe0f", "").strip().lower()
+
+
+          # ---------------------------------------------------------------- droits
+          VOIR, ECRIRE, FILS = 1 << 10, 1 << 11, (1 << 35) | (1 << 36) | (1 << 38)
+          MODERER = (1 << 1) | (1 << 7) | (1 << 13) | (1 << 22) | (1 << 24) | (1 << 34) | (1 << 40)
+
+          ROLES = [  # nom, couleur, affiche a part, droits
+              ("\U0001F451 Boss", OR, True, 0),
+              ("\U0001F6E1 Lieutenant", VIOLET, True, MODERER),
+              ("\U0001F3AC Creator", ROUGE, True, 0),
+              ("\U0001F9EA Tester", VERT, True, 0),
+              ("\U0001F514 Updates", 0, False, 0),
+              ("\U0001F4F1 Android", 0, False, 0),
+              ("\U0001F4BB PC", 0, False, 0),
+              ("\U0001F1EC\U0001F1E7 English", 0, False, 0),
+              ("\U0001F1EB\U0001F1F7 Fran\u00e7ais", 0, False, 0),
+              ("\U0001F1EA\U0001F1F8 Espa\u00f1ol", 0, False, 0),
+              ("\U0001F1EE\U0001F1F9 Italiano", 0, False, 0),
+          ]
+
+          TEXTE, VOCAL, CATEGORIE, ANNONCE, FORUM = 0, 2, 4, 5, 15
+          # cle interne, nom, type, acces (libre / lecture / staff), description
+          PLAN = [
+              ("\U0001F4CC START HERE", "lecture", [
+                  ("welcome", "\U0001F44B\u30fbwelcome", TEXTE, "Start here. Commence ici. Empieza aqu\u00ed. Inizia qui."),
+                  ("rules", "\U0001F4DC\u30fbrules", TEXTE, "The rules, in 4 languages."),
+                  ("news", "\U0001F4E2\u30fbannouncements", ANNONCE, "Official news from Dark Corpo Gaming."),
+                  ("patch", "\U0001F527\u30fbpatch-notes", TEXTE, "What changed in each version."),
+              ]),
+              ("\U0001F3D9 THE BLOCK", "libre", [
+                  ("general", "\U0001F4AC\u30fbgeneral", TEXTE, "Talk about Gang Tycoon with everybody."),
+                  ("clips", "\U0001F4F8\u30fbclips", TEXTE, "Your best screenshots and videos from the game."),
+                  ("sets", "\U0001F451\u30fbshow-your-set", TEXTE, "Your set, your blocks, your legends."),
+                  ("tips", "\U0001F9E0\u30fbstrategies", TEXTE, "Money, war, music, diplomacy: how do you run the city?"),
+                  ("off", "\U0001F3B2\u30fboff-topic", TEXTE, "Everything that is not the game."),
+              ]),
+              ("\U0001F527 SUPPORT", "libre", [
+                  ("help", "\u2753\u30fbhelp", TEXTE, "Stuck? Ask here, in any of the 4 languages."),
+                  ("bugs", "\U0001F41B\u30fbbug-reports", FORUM,
+                   "One post per bug. Tell us: 1) your phone or PC, 2) the game version, 3) what happened, "
+                   "4) how to make it happen again. A screenshot helps a lot."),
+                  ("ideas", "\U0001F4A1\u30fbsuggestions", FORUM,
+                   "One post per idea. Look first if someone already had it, and vote with a reaction."),
+              ]),
+              ("\U0001F30D LANGUAGES", "libre", [
+                  ("fr", "\U0001F1EB\U0001F1F7\u30fbfran\u00e7ais", TEXTE, "Le salon des joueurs francophones."),
+                  ("es", "\U0001F1EA\U0001F1F8\u30fbespa\u00f1ol", TEXTE, "El canal de los jugadores hispanohablantes."),
+                  ("it", "\U0001F1EE\U0001F1F9\u30fbitaliano", TEXTE, "Il canale dei giocatori italiani."),
+              ]),
+              ("\U0001F50A VOICE", "libre", [
+                  ("v1", "\U0001F50A The Corner", VOCAL, ""),
+                  ("v2", "\U0001F3A7 The Studio", VOCAL, ""),
+              ]),
+              ("\U0001F512 STAFF", "staff", [
+                  ("staff", "\U0001F512\u30fbstaff", TEXTE, "Staff only."),
+                  ("alerts", "\U0001F6A8\u30fbmod-alerts", TEXTE, "Messages blocked by AutoMod and news from Discord."),
+              ]),
+          ]
+          TAGS = {
+              "bugs": ["Android", "PC", "Crash", "Translation", "Display", "Gameplay", "Need info", "Fixed"],
+              "ideas": ["Gameplay", "Music", "Map", "Police & justice", "Interface", "Planned", "Done"],
+          }
+
+          # ---------------------------------------------------------------- textes
+
+
+          def textes(ch):
+              s = lambda k: "<#%s>" % ch.get(k, "0")
+              liens = "\n".join("**%s** : %s" % (n, u) for n, u in LIENS if u.startswith("https://"))
+              bienvenue = [
+                  {"title": "Welcome to Gang Tycoon", "color": OR, "description":
+                   "You don't run a gang. You run a **set**: your blocks, your colors, your rules.\n"
+                   "Out **December 29** on Google Play.\n\n"
+                   "1. Read " + s("rules") + "\n2. Say what's up in " + s("general") + "\n"
+                   "3. Found a bug? " + s("bugs") + "\n4. Got an idea? " + s("ideas") + "\n\n"
+                   "Pick your language and your alerts in **Channels & Roles**, at the top of the channel list."},
+                  {"title": "\U0001F1EB\U0001F1F7 Bienvenue dans Gang Tycoon", "color": VIOLET, "description":
+                   "Tu ne diriges pas un gang, tu diriges un **set** : tes blocs, tes couleurs, tes r\u00e8gles.\n"
+                   "Sortie le **29 d\u00e9cembre** sur Google Play.\n\n"
+                   "Lis les " + s("rules") + ", puis viens parler dans " + s("fr") + ". Un bug ? " + s("bugs") +
+                   ". Une id\u00e9e ? " + s("ideas") + ". Tu peux \u00e9crire en fran\u00e7ais partout."},
+                  {"title": "\U0001F1EA\U0001F1F8 Bienvenido a Gang Tycoon", "color": VIOLET, "description":
+                   "No diriges una banda, diriges un **set**: tus calles, tus colores, tus reglas.\n"
+                   "Sale el **29 de diciembre** en Google Play.\n\n"
+                   "Lee las " + s("rules") + " y luego pasa por " + s("es") + ". \u00bfUn error? " + s("bugs") +
+                   ". \u00bfUna idea? " + s("ideas") + ". Puedes escribir en espa\u00f1ol en todas partes."},
+                  {"title": "\U0001F1EE\U0001F1F9 Benvenuto in Gang Tycoon", "color": VIOLET, "description":
+                   "Non guidi una gang, guidi un **set**: i tuoi isolati, i tuoi colori, le tue regole.\n"
+                   "Esce il **29 dicembre** su Google Play.\n\n"
+                   "Leggi le " + s("rules") + ", poi passa su " + s("it") + ". Un bug? " + s("bugs") +
+                   ". Un'idea? " + s("ideas") + ". Puoi scrivere in italiano ovunque."},
+              ]
+              if liens:
+                  bienvenue.append({"title": "Links", "color": OR, "description": liens})
+              regles = [
+                  {"title": "\U0001F1EC\U0001F1E7 Rules", "color": OR, "description":
+                   "**1. Respect everybody.** No racism, sexism, homophobia, harassment or threats.\n"
+                   "**2. It's a game.** Everything here is fiction. No real gangs, no real crimes, no selling of drugs or weapons.\n"
+                   "**3. No spam, no ads,** no invites to other servers.\n"
+                   "**4. No sexual or gory content,** and never share someone's private information.\n"
+                   "**5. Right channel.** Bugs go in " + s("bugs") + ", ideas in " + s("ideas") + ".\n"
+                   "**6. No cheats and no pirated copies.**\n"
+                   "**7. Mature game.** Follow the age rating of the game in your country and Discord's minimum age.\n"
+                   "**8. The staff has the last word.** A problem? Write to a Lieutenant."},
+                  {"title": "\U0001F1EB\U0001F1F7 R\u00e8gles", "color": VIOLET, "description":
+                   "**1. Respecte tout le monde.** Pas de racisme, de sexisme, d'homophobie, de harc\u00e8lement ni de menaces.\n"
+                   "**2. C'est un jeu.** Tout est fiction. Pas de vrais gangs, pas de vrais crimes, pas de vente de drogue ou d'armes.\n"
+                   "**3. Pas de spam, pas de pub,** pas d'invitations vers d'autres serveurs.\n"
+                   "**4. Pas de contenu sexuel ou sanglant,** et jamais d'informations priv\u00e9es sur quelqu'un.\n"
+                   "**5. Le bon salon.** Les bugs dans " + s("bugs") + ", les id\u00e9es dans " + s("ideas") + ".\n"
+                   "**6. Pas de triche ni de copies pirates.**\n"
+                   "**7. Jeu pour public averti.** Respecte l'\u00e2ge conseill\u00e9 dans ton pays et l'\u00e2ge minimum de Discord.\n"
+                   "**8. Le staff a le dernier mot.** Un probl\u00e8me ? \u00c9cris \u00e0 un Lieutenant."},
+                  {"title": "\U0001F1EA\U0001F1F8 Reglas", "color": VIOLET, "description":
+                   "**1. Respeta a todos.** Nada de racismo, sexismo, homofobia, acoso ni amenazas.\n"
+                   "**2. Es un juego.** Todo es ficci\u00f3n. Nada de bandas reales, cr\u00edmenes reales ni venta de drogas o armas.\n"
+                   "**3. Sin spam ni publicidad,** sin invitaciones a otros servidores.\n"
+                   "**4. Sin contenido sexual o sangriento,** y nunca compartas datos privados de nadie.\n"
+                   "**5. El canal correcto.** Errores en " + s("bugs") + ", ideas en " + s("ideas") + ".\n"
+                   "**6. Sin trampas ni copias pirata.**\n"
+                   "**7. Juego para p\u00fablico maduro.** Respeta la edad recomendada en tu pa\u00eds y la edad m\u00ednima de Discord.\n"
+                   "**8. El staff tiene la \u00faltima palabra.** \u00bfUn problema? Escribe a un Lieutenant."},
+                  {"title": "\U0001F1EE\U0001F1F9 Regole", "color": VIOLET, "description":
+                   "**1. Rispetta tutti.** Niente razzismo, sessismo, omofobia, molestie o minacce.\n"
+                   "**2. \u00c8 un gioco.** \u00c8 tutto finzione. Niente gang vere, crimini veri o vendita di droga o armi.\n"
+                   "**3. Niente spam, niente pubblicit\u00e0,** niente inviti ad altri server.\n"
+                   "**4. Niente contenuti sessuali o violenti reali,** e mai dati privati di qualcuno.\n"
+                   "**5. Il canale giusto.** I bug in " + s("bugs") + ", le idee in " + s("ideas") + ".\n"
+                   "**6. Niente trucchi n\u00e9 copie pirata.**\n"
+                   "**7. Gioco per un pubblico maturo.** Rispetta l'et\u00e0 consigliata nel tuo paese e l'et\u00e0 minima di Discord.\n"
+                   "**8. Lo staff ha l'ultima parola.** Un problema? Scrivi a un Lieutenant."},
+              ]
+              annonce = [{"title": "Gang Tycoon drops on December 29", "color": OR, "description":
+                          "One city. Dozens of sets. You start with one corner.\n\n"
+                          "Recruit your soldiers, find a plug, put a rapper in the booth, survive the opps and the judges. "
+                          "Or sit back and watch the whole city live on its own.\n\n"
+                          "\U0001F4C5 **December 29, on Google Play**\n"
+                          "\U0001F30D English, Fran\u00e7ais, Espa\u00f1ol, Italiano\n\n"
+                          "Turn on the **Updates** role so you don't miss it."}]
+              patch = [{"title": "v229", "color": VERT, "description":
+                        "\u2022 Much smoother scrolling on phones\n"
+                        "\u2022 Block events: barbecues, video shoots, cyphers, dice games, car meets\n"
+                        "\u2022 Legends: full history, wealth, investments that worked or flopped\n"
+                        "\u2022 Names of sets, gangs and streets translated in the 4 languages\n"
+                        "\u2022 Achievements, yearly review and 3 text sizes"}]
+              general = [{"title": "What kind of boss are you?", "color": OR, "description":
+                          "\U0001F4B0 Money first\n\u2694\ufe0f War on every corner\n\U0001F3A4 My rappers run the charts\n"
+                          "\U0001F91D Peace, deals and alliances\n\nReact, then tell us the name of your set."}]
+              return {"welcome": bienvenue, "rules": regles, "news": annonce, "patch": patch, "general": general}
+
+
+          def trouver_image(noms):
+              for n in noms:
+                  for f in sorted(glob.glob("**/" + n, recursive=True), key=os.path.getsize, reverse=True):
+                      return f
+              return None
+
+
+          def main():
+              if not TOKEN:
+                  stop("Le secret DISCORD_TOKEN est vide. GitHub : Settings > Secrets and variables > Actions > New repository secret.")
+              try:
+                  moi = appel("GET", "/users/@me")
+                  try:
+                      app = appel("GET", "/oauth2/applications/@me")
+                  except Erreur:
+                      app = moi
+                  serveurs = appel("GET", "/users/@me/guilds")
+              except Erreur as e:
+                  if e.code == 401:
+                      stop("Discord refuse le token. Refais Reset Token sur la page du bot, puis remplace le secret DISCORD_TOKEN.")
+                  stop("Discord ne répond pas : %s" % e)
+              lien = "https://discord.com/oauth2/authorize?client_id=%s&scope=bot&permissions=8" % app["id"]
+              if SERVEUR:
+                  serveurs = [g for g in serveurs if g["id"] == SERVEUR]
+              if not serveurs:
+                  dire("**Étape suivante :** [clique ici pour inviter le bot sur ton serveur](%s), puis relance ce programme." % lien)
+                  resume()
+                  return
+              if len(serveurs) > 1:
+                  stop("Le bot est sur plusieurs serveurs. Relance en remplissant serveur_id avec un de ces numéros : "
+                       + ", ".join("%s = %s" % (g["name"], g["id"]) for g in serveurs))
+              gid = serveurs[0]["id"]
+              g = appel("GET", "/guilds/%s" % gid)
+              if not (int(serveurs[0].get("permissions", 0)) & 8):
+                  stop("Le bot n'est pas administrateur. Retire-le du serveur, puis [invite-le de nouveau](%s)." % lien)
+              dire("Serveur : **%s**%s" % (g["name"], " (aperçu, rien n'est modifié)" if APERCU else ""))
+              communaute = "COMMUNITY" in g.get("features", [])
+              premiere = not communaute
+
+              # --- roles
+              roles = {cle(r["name"]): r for r in appel("GET", "/guilds/%s/roles" % gid)}
+              rid, crees = {}, 0
+              for nom, couleur, part, droits in ROLES:
+                  r = roles.get(cle(nom))
+                  if not r:
+                      tous = int(roles["@everyone"]["permissions"]) if "@everyone" in roles else 0
+                      r = appel("POST", "/guilds/%s/roles" % gid, {
+                          "name": nom, "color": couleur, "hoist": part, "mentionable": False,
+                          "permissions": str(droits | (tous & ~(1 << 17)) if droits else 0)})
+                      crees += 1
+                  rid[nom.split(" ", 1)[1]] = r["id"]
+              dire("Rôles : %d créés, %d déjà là" % (crees, len(ROLES) - crees))
+              tous = roles.get("@everyone")
+              if tous and int(tous["permissions"]) & (1 << 17):
+                  try:
+                      appel("PATCH", "/guilds/%s/roles/%s" % (gid, tous["id"]),
+                            {"permissions": str(int(tous["permissions"]) & ~(1 << 17))})
+                      dire("Les membres ne peuvent plus notifier tout le monde avec @everyone")
+                  except Erreur as e:
+                      souci("Droit @everyone non modifié (%s)" % e)
+              try:
+                  appel("PUT", "/guilds/%s/members/%s/roles/%s" % (gid, g["owner_id"], rid["Boss"]))
+                  dire("Tu as le rôle Boss")
+              except Erreur as e:
+                  souci("Donne-toi le rôle Boss à la main (%s)" % e)
+
+              # --- salons
+              existants = {(c["type"] == CATEGORIE, cle(c["name"])): c for c in appel("GET", "/guilds/%s/channels" % gid)}
+              ch, nouveaux = {}, set()
+              lecture = [{"id": gid, "type": 0, "allow": str(VOIR), "deny": str(ECRIRE | FILS)}] + [
+                  {"id": rid[r], "type": 0, "allow": str(VOIR | ECRIRE), "deny": "0"} for r in ("Boss", "Lieutenant")]
+              prive = [{"id": gid, "type": 0, "allow": "0", "deny": str(VOIR)}] + [
+                  {"id": rid[r], "type": 0, "allow": str(VOIR | ECRIRE), "deny": "0"} for r in ("Boss", "Lieutenant")]
+              acces = {"libre": [], "lecture": lecture, "staff": prive}
+              nb = {"n": 0}
+
+              def creer(nom, typ, corps):
+                  c = existants.get((typ == CATEGORIE, cle(nom)))
+                  if c:
+                      return c["id"], False
+                  c = appel("POST", "/guilds/%s/channels" % gid, dict({"name": nom, "type": typ}, **corps))
+                  nb["n"] += 1
+                  return c["id"], True
+
+              cats = {}
+              for i, (nom, droit, _) in enumerate(PLAN):
+                  cats[nom], _n = creer(nom, CATEGORIE, {"position": i, "permission_overwrites": acces[droit]})
+
+              def salon(cat, droit, pos, k, nom, typ, sujet):
+                  corps = {"parent_id": cats[cat], "position": pos, "permission_overwrites": acces[droit]}
+                  if typ != VOCAL:
+                      corps["topic"] = sujet
+                  if typ == FORUM:
+                      corps["available_tags"] = [{"name": t, "moderated": t in ("Fixed", "Need info", "Planned", "Done")}
+                                                 for t in TAGS[k]]
+                      corps["default_reaction_emoji"] = {"emoji_name": "\U0001F44D"}
+                  try:
+                      ident, neuf = creer(nom, typ, corps)
+                  except Erreur as e:
+                      if typ not in (ANNONCE, FORUM):
+                          raise
+                      for x in ("available_tags", "default_reaction_emoji"):
+                          corps.pop(x, None)
+                      ident, neuf = creer(nom, TEXTE, corps)
+                      souci("%s créé en salon simple, car Discord a refusé le type prévu (%s)" % (nom, e))
+                  ch[k] = ident
+                  if neuf:
+                      nouveaux.add(k)
+
+              ordre = [(cat, droit, pos, s) for cat, droit, salons in PLAN for pos, s in enumerate(salons)]
+              for cat, droit, pos, (k, nom, typ, sujet) in ordre:      # d'abord les salons simples
+                  if typ in (TEXTE, VOCAL):
+                      salon(cat, droit, pos, k, nom, typ, sujet)
+              if not communaute:                                       # puis le mode Communaute
+                  try:
+                      appel("PATCH", "/guilds/%s" % gid, {
+                          "features": g.get("features", []) + ["COMMUNITY"], "rules_channel_id": ch["rules"],
+                          "public_updates_channel_id": ch["alerts"], "preferred_locale": "en-US",
+                          "verification_level": max(2, g.get("verification_level", 0)),
+                          "explicit_content_filter": 2, "default_message_notifications": 1,
+                          "system_channel_id": ch["general"]})
+                      communaute = True
+                      dire("Mode Communauté activé, avec filtre d'images et vérification des nouveaux comptes")
+                  except Erreur as e:
+                      souci("Active le mode Communauté à la main : Paramètres du serveur > Activer la communauté, "
+                            "puis relance ce programme (%s)" % e)
+              if communaute or APERCU:                                 # puis annonces et forums
+                  for cat, droit, pos, (k, nom, typ, sujet) in ordre:
+                      if typ in (ANNONCE, FORUM):
+                          salon(cat, droit, pos, k, nom, typ, sujet)
+              dire("Salons : %d créés, %d déjà là" % (nb["n"], len(cats) + len(ch) - nb["n"]))
+
+              # --- textes (au 2e lancement, le bot corrige ses anciens messages au lieu d'en ajouter)
+              banniere = trouver_image(["discord_banniere.png"])
+              ecrits = 0
+              if not APERCU and "bugs" in ch:
+                  for k, embeds in textes(ch).items():
+                      try:
+                          anciens = [] if k in nouveaux else [m for m in appel("GET", "/channels/%s/messages?limit=100" % ch[k])
+                                                              if m["author"]["id"] == moi["id"] and m.get("embeds")]
+                          if anciens:
+                              appel("PATCH", "/channels/%s/messages/%s" % (ch[k], anciens[-1]["id"]), {"embeds": embeds})
+                              ecrits += 1
+                              continue
+                          if k not in nouveaux and k == "general":
+                              continue
+                          if k == "welcome" and banniere:
+                              with open(banniere, "rb") as h:
+                                  appel("POST", "/channels/%s/messages" % ch[k], {"attachments": [
+                                      {"id": 0, "filename": "gang-tycoon.png", "description": "Gang Tycoon"}]},
+                                      fichier=("gang-tycoon.png", h.read()))
+                          m = appel("POST", "/channels/%s/messages" % ch[k], {"embeds": embeds})
+                          ecrits += 1
+                          if k == "general":
+                              for emo in ("%F0%9F%92%B0", "%E2%9A%94%EF%B8%8F", "%F0%9F%8E%A4", "%F0%9F%A4%9D"):
+                                  appel("PUT", "/channels/%s/messages/%s/reactions/%s/@me" % (ch[k], m["id"], emo))
+                      except Erreur as e:
+                          souci("Message du salon %s non envoyé (%s)" % (k, e))
+                  dire("Messages écrits : %d (accueil et règles en 4 langues)" % ecrits)
+
+              # --- icone, seulement si le serveur n'en a pas
+              icone = trouver_image(["discord_icone.png", "ic_launcher.png"])
+              if icone and not g.get("icon"):
+                  try:
+                      with open(icone, "rb") as h:
+                          appel("PATCH", "/guilds/%s" % gid,
+                                {"icon": "data:image/png;base64," + base64.b64encode(h.read()).decode()})
+                      dire("Logo du serveur mis en place")
+                  except Erreur as e:
+                      souci("Mets le logo à la main (%s)" % e)
+
+              # --- anti-spam
+              try:
+                  regles = appel("GET", "/guilds/%s/auto-moderation/rules" % gid)
+                  deja, noms = {r["trigger_type"] for r in regles}, {r["name"] for r in regles}
+                  alerte = {"type": 2, "metadata": {"channel_id": ch["alerts"]}}
+                  bloc = lambda t: {"type": 1, "metadata": {"custom_message": t}}
+                  staff = [rid["Boss"], rid["Lieutenant"]]
+                  pose = 0
+                  for nom, typ, meta, actions in [
+                      ("GT spam", 3, None, [bloc("This looks like spam."), alerte]),
+                      ("GT slurs and sexual content", 4, {"presets": [2, 3], "allow_list": []},
+                       [bloc("Keep it clean. Read the rules."), alerte]),
+                      ("GT mass mentions", 5, {"mention_total_limit": 6, "mention_raid_protection_enabled": True},
+                       [bloc("Too many mentions."), alerte, {"type": 3, "metadata": {"duration_seconds": 600}}]),
+                      ("GT links and scams", 1, {"keyword_filter": [
+                          "*discord.gg/*", "*discord.com/invite/*", "*t.me/*", "*free nitro*", "*nitro gift*",
+                          "*free robux*", "*mod apk*", "*crypto giveaway*"]},
+                       [bloc("Links to other servers and scams are not allowed here."), alerte]),
+                  ]:
+                      if nom in noms or (typ != 1 and typ in deja):
+                          continue
+                      corps = {"name": nom, "event_type": 1, "trigger_type": typ, "actions": actions,
+                               "enabled": True, "exempt_roles": staff}
+                      if meta:
+                          corps["trigger_metadata"] = meta
+                      try:
+                          appel("POST", "/guilds/%s/auto-moderation/rules" % gid, corps)
+                          pose += 1
+                      except Erreur as e:
+                          souci("Règle AutoMod %s non créée (%s)" % (nom, e))
+                  dire("Anti-spam automatique : %d règles ajoutées" % pose)
+              except Erreur as e:
+                  souci("Anti-spam à régler à la main : Paramètres du serveur > AutoMod (%s)" % e)
+
+              # --- questions d'arrivee : langue, appareil, alertes
+              if communaute and not APERCU:
+                  try:
+                      avant = appel("GET", "/guilds/%s/onboarding" % gid)
+                      if avant.get("prompts"):
+                          dire("Questions d'arrivée : déjà en place, je n'y touche pas")
+                      else:
+                          n = {"i": 0}
+
+                          def ident():
+                              n["i"] += 1
+                              return str(n["i"])
+
+                          def opt(emoji, titre, desc, role, salons):
+                              return {"id": ident(), "title": titre, "description": desc, "emoji_name": emoji,
+                                      "emoji_id": None, "emoji_animated": False, "role_ids": [rid[role]] if role else [],
+                                      "channel_ids": [ch[x] for x in salons]}
+
+                          def question(titre, options, unique, obligatoire):
+                              return {"id": ident(), "type": 0, "title": titre, "options": options, "single_select": unique,
+                                      "required": obligatoire, "in_onboarding": True}
+                          appel("PUT", "/guilds/%s/onboarding" % gid, {
+                              "enabled": True, "mode": 0,
+                              "default_channel_ids": [ch[k] for k in ("welcome", "rules", "news", "patch", "general", "clips",
+                                                                      "sets", "tips", "off", "help", "bugs", "ideas")],
+                              "prompts": [
+                                  question("Which languages do you speak?", [
+                                      opt("\U0001F1EC\U0001F1E7", "English", "Main channels", "English", []),
+                                      opt("\U0001F1EB\U0001F1F7", "Fran\u00e7ais", "Le salon francophone", "Fran\u00e7ais", ["fr"]),
+                                      opt("\U0001F1EA\U0001F1F8", "Espa\u00f1ol", "El canal en espa\u00f1ol", "Espa\u00f1ol", ["es"]),
+                                      opt("\U0001F1EE\U0001F1F9", "Italiano", "Il canale italiano", "Italiano", ["it"]),
+                                  ], False, True),
+                                  question("Where do you play?", [
+                                      opt("\U0001F4F1", "Android", "Phone or tablet", "Android", []),
+                                      opt("\U0001F4BB", "PC", "Computer", "PC", []),
+                                  ], False, False),
+                                  question("Want a ping when a new version drops?", [
+                                      opt("\U0001F514", "Yes, ping me", "Releases and big news only", "Updates", []),
+                                  ], True, False),
+                              ]})
+                          dire("Questions d'arrivée : langue, appareil et alertes")
+                  except Erreur as e:
+                      souci("Questions d'arrivée à faire à la main : Paramètres du serveur > Onboarding (%s)" % e)
+
+              # --- compte a rebours de la sortie
+              try:
+                  debut = datetime(2026, 12, 29, 17, 0, tzinfo=timezone.utc)
+                  nom = "Gang Tycoon: release day"
+                  if debut > datetime.now(timezone.utc) + timedelta(minutes=10):
+                      if any(e["name"] == nom for e in appel("GET", "/guilds/%s/scheduled-events" % gid)):
+                          dire("Événement de sortie : déjà en place")
+                      else:
+                          appel("POST", "/guilds/%s/scheduled-events" % gid, {
+                              "name": nom, "privacy_level": 2, "entity_type": 3, "entity_metadata": {"location": "Google Play"},
+                              "scheduled_start_time": debut.isoformat(),
+                              "scheduled_end_time": (debut + timedelta(hours=5)).isoformat(),
+                              "description": "Gang Tycoon comes out on Google Play. Come take your block."})
+                          dire("Événement créé : sortie le 29 décembre à 18 h (heure de Paris)")
+              except Erreur as e:
+                  souci("Événement de sortie à créer à la main (%s)" % e)
+
+              if premiere and not APERCU:
+                  dire("Pense à supprimer à la main les anciens salons vides créés par Discord, si tu en as")
+              if "bugs" not in ch:
+                  stop("Installation incomplète : règle le point ci-dessus, puis relance. Ce qui est déjà fait ne sera pas refait.")
+              if APERCU:
+                  dire("**Aperçu terminé.** Relance en choisissant « installer » pour le faire vraiment")
+                  resume()
+                  return
+              dire("**Fini.** Retire le bot du serveur : il a les droits d'administrateur et n'est plus utile")
+              resume()
+
+
+          if __name__ == "__main__":
+              try:
+                  main()
+              except Erreur as e:
+                  stop("Arret : %s. Tu peux relancer, rien ne sera créé en double." % e)
